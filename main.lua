@@ -38,8 +38,6 @@ local SAVED = "automargin"
 -- The last measurement of any book, the guess for a newly opened one.
 local LAST = "automargin_last"
 -- The format of SAVED and LAST: change it when the measurement's fields change.
--- Measurements saved before alignment was added have no side gap: it is
--- measured when a book is first aligned to the top or bottom.
 local FORMAT = 1
 -- Where the text block starts and ends: the ascender line instead of the
 -- midline (x-height), the descender line instead of the baseline.
@@ -112,6 +110,12 @@ function AutoMargin:init()
     end
 end
 
+-- The gap from the sides of the screen to the text, for "top" and "bottom":
+-- the average of the left and right margins.
+local function sideGap(left, right)
+    return math.floor((left + right) / 2)
+end
+
 -- Every margin change goes through the document's setPageMargins: the user's,
 -- status bar changes, and other plugins' wrappers around ReaderTypeset.
 -- Those may add to the top margin, which is only known once it's set: if the
@@ -123,11 +127,12 @@ function AutoMargin:wrapSetPageMargins()
     local doc = self.ui.document
     local setPageMargins, setupCallCache = doc.setPageMargins, doc.setupCallCache
     local function wrapped(this, left, top, right, bottom)
-        local fit = self:fitFor(top, bottom, self.fit and self.fit.reserved or 0)
+        local user = { top = top, bottom = bottom, side = sideGap(left, right) }
+        local fit = self:fitFor(user, self.fit and self.fit.reserved or 0)
         setPageMargins(this, left, fit.top, right, fit.bottom)
         local reserved = this:getPageMargins().top - fit.top
         if reserved ~= fit.reserved then
-            fit = self:fitFor(top, bottom, reserved)
+            fit = self:fitFor(user, reserved)
             setPageMargins(this, left, fit.top, right, fit.bottom)
         end
         self.fit = fit
@@ -156,23 +161,27 @@ end
 
 --- The margins to give crengine for the ones the user set: fitted when active
 -- and measured.
+-- @tparam table user {top, bottom, side} the user set, side as in sideGap
 -- @int reserved space other plugins add to the top margin, e.g. ZenOS for its status bar
--- @treturn table user: {top, bottom} the user set; reserved; layout: see
---   automargin/layout, nil if not fitted; top, bottom: the margins to give
-function AutoMargin:fitFor(top, bottom, reserved)
+-- @treturn table user; reserved; layout: see automargin/layout, nil if not
+--   fitted; top, bottom: the margins to give
+function AutoMargin:fitFor(user, reserved)
     local m = self.measurement
-    local layout = self:isActive() and m and Layout.compute(self:geometry(m, top, bottom, reserved)) or nil
+    local layout
+    if self:isActive() and m then
+        layout = Layout.compute(self:geometry(m, user.top, user.bottom, user.side, reserved))
+    end
     return {
-        user = { top = top, bottom = bottom },
+        user = user,
         reserved = reserved,
         layout = layout,
-        top = layout and layout.top or top,
-        bottom = layout and layout.bottom or bottom,
+        top = layout and layout.top or user.top,
+        bottom = layout and layout.bottom or user.bottom,
     }
 end
 
 -- The page geometry for a measurement and crengine margins, as automargin/layout takes it.
-function AutoMargin:geometry(m, top, bottom, reserved)
+function AutoMargin:geometry(m, top, bottom, side, reserved)
     local footer = self.ui.view.footer
     return {
         screen_h = Screen:getHeight(),
@@ -183,8 +192,8 @@ function AutoMargin:geometry(m, top, bottom, reserved)
         line = m.L,
         top_off = G_reader_settings:isTrue(ASCENDER) and m.a_off or m.x_off,
         bottom_off = G_reader_settings:isTrue(DESCENDER) and m.d_off or m.b_off,
-        align = m.side and self.align or "center", -- until the side gap is measured
-        side = m.side,
+        align = self.align,
+        side = side,
         shift = Screen:scaleBySize(self.shift),
     }
 end
@@ -196,7 +205,7 @@ function AutoMargin:paintTo(bb, x, y)
     local m, fit = self.measurement, self.fit
     if not (G_reader_settings:isTrue(GUIDES) and m and fit and self.ui.view.view_mode == "page") then return end
     local margins = self.ui.document:getPageMargins()
-    local g = self:geometry(m, margins.top - fit.reserved, margins.bottom, fit.reserved)
+    local g = self:geometry(m, margins.top - fit.reserved, margins.bottom, fit.user.side, fit.reserved)
     local gaps = Layout.gaps(g)
     local w = Screen:getWidth()
     local function line(row, color)
@@ -210,18 +219,16 @@ function AutoMargin:paintTo(bb, x, y)
     line(g.screen_h - gaps.bottom, Blitbuffer.COLOR_BLACK)
 end
 
--- Measures the book if it was re-rendered since the last measurement, or if
--- the alignment needs the side gap and the measurement has none, and re-fits
--- the page area if the result changed.
+-- Measures the book if it was re-rendered since the last measurement, and
+-- re-fits the page area if the result changed.
 function AutoMargin:remeasure()
-    local doc, m = self.ui.document, self.measurement
+    local doc = self.ui.document
     if self.remeasuring or not (self:isActive() and self.fit) then return end
-    local no_side = m and not m.side and self.align ~= "center"
-    if doc:getDocumentRenderingHash(false) == self.measured_hash and not no_side then return end
+    if doc:getDocumentRenderingHash(false) == self.measured_hash then return end
 
     -- If the book can't be measured, the user's margins are used as they are.
     self.measurement, self.error = Measure.sample(doc, Screen:getWidth(), Screen:getHeight())
-    local fit = self:fitFor(self.fit.user.top, self.fit.user.bottom, self.fit.reserved)
+    local fit = self:fitFor(self.fit.user, self.fit.reserved)
     if fit.top == self.fit.top and fit.bottom == self.fit.bottom then
         self.fit = fit -- the same margins, but maybe new gaps for "Show measurements"
     else
@@ -510,11 +517,11 @@ function AutoMargin:describe()
         T(_("Line height: %1 px, %2 lines a page"), m.L, l.lines),
         T(_("Ascender to descender: rows %1–%2"), m.a_off, m.d_off - 1),
         T(_("x-height to baseline: rows %1–%2"), m.x_off, m.b_off - 1),
+        T(_("Gap at the sides: %1 px"), self.fit.user.side),
         T(_("Gap above: %1 → %2 px"), l.before.top, l.after.top),
         T(_("Gap below: %1 → %2 px"), l.before.bottom, l.after.bottom),
         T(_("Measured in %1 ms"), math.floor(m.ms + 0.5)),
     }
-    if m.side then table.insert(lines, 4, T(_("Gap at the sides: %1 px"), m.side)) end
     if l.clamped then
         table.insert(
             lines,

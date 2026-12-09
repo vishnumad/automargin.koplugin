@@ -39,23 +39,6 @@ test("stays aligned through a font size change", function()
     H.checkAligned(reader, "top, size 26")
 end)
 
-test("a measurement saved without the side gap: centering doesn't sample, aligning samples once", function()
-    align("Center")
-    plugin.measurement.side = nil
-    plugin:save()
-    H.resetCounts()
-    reader = H.reader(book)
-    plugin = reader.automargin
-    eq(nil, plugin.measurement.side, "side on reopening")
-    eq(0, H.count.samples, "samplings on reopening")
-    eq(0, H.count.rerenders, "re-renders on reopening")
-    local text = plugin:describe()
-    assert(not text:find("Gap at the sides", 1, true), text)
-    align("Top")
-    eq(1, H.count.samples, "samplings")
-    H.checkAligned(reader, "top, side measured")
-end)
-
 test("bottom with the status bar and default side margins: the text sits just above the bar", function()
     H.setOverlap(reader, false)
     H.send(reader, "SetPageHorizMargins", { 10, 10 })

@@ -282,9 +282,9 @@ local function lineEdges(bb, line)
     return H.Edges.find(H.Measure.inkProfile(bb, { line }, line.h), line.h)
 end
 
---- The gaps on the rendered current page: above and below, from the ink of its
--- first and last lines, and at the sides, from the text boxes. Returns nil
--- unless the page is a full page of same-height lines.
+--- The gaps on the rendered current page, above and below, from the ink of its
+-- first and last lines. Returns nil unless the page is a full page of
+-- same-height lines.
 function H.observedGaps(reader)
     local doc = reader.document
     local W, h = H.Screen:getWidth(), H.Screen:getHeight()
@@ -305,7 +305,7 @@ function H.observedGaps(reader)
     -- The edges chosen in the menu.
     local top_off = G_reader_settings:isTrue("automargin_ascender") and top.a_off or top.x_off
     local bottom_off = G_reader_settings:isTrue("automargin_descender") and bottom.d_off or bottom.b_off
-    return { top = first.y + top_off, bottom = h - (last.y + bottom_off), side = H.Edges.side(lines, W) }
+    return { top = first.y + top_off, bottom = h - (last.y + bottom_off) }
 end
 
 --- Goes to the first full page in the middle part of the book, or fails.
@@ -320,11 +320,13 @@ function H.gotoFullPage(reader)
     error("no full page")
 end
 
---- The {top, bottom} page margins the user set, in crengine's terms.
+--- The page margins the user set, in crengine's terms: {top, bottom, side},
+-- side the average of the left and right ones.
 function H.userMargins(reader)
     local u, footer = reader.typeset.unscaled_margins, reader.view.footer
     local bar = footer.reclaim_height and 0 or footer:getHeight()
-    return { top = H.Screen:scaleBySize(u[2]), bottom = H.Screen:scaleBySize(u[4]) + bar }
+    local side = math.floor((H.Screen:scaleBySize(u[1]) + H.Screen:scaleBySize(u[3])) / 2)
+    return { top = H.Screen:scaleBySize(u[2]), bottom = H.Screen:scaleBySize(u[4]) + bar, side = side }
 end
 
 --- The {top, bottom} page margins crengine uses.
@@ -364,16 +366,16 @@ function H.checkAligned(reader, label, slack)
     end
     near(l.after.top, gaps.top, "top")
     near(l.after.bottom, gaps.bottom, "bottom")
-    local align = plugin.align
+    local align, user = plugin.align, H.userMargins(reader)
     if align == "center" then
         assert(
             math.abs(gaps.top - gaps.bottom) <= 1 + 2 * slack,
             ("%s: gaps %d / %d"):format(label, gaps.top, gaps.bottom)
         )
     else
-        near(gaps.side, gaps[align], align .. " vs side")
+        near(user.side, gaps[align], align .. " vs side")
     end
-    local m, user = plugin.measurement, H.userMargins(reader)
+    local m = plugin.measurement
     io.stdout:write(
         ("    %-20s L=%d rows %d/%d/%d/%d, side %d, gaps %d/%d -> %d/%d, margins %d/%d -> %d/%d\n"):format(
             label,
@@ -382,7 +384,7 @@ function H.checkAligned(reader, label, slack)
             m.x_off,
             m.b_off,
             m.d_off,
-            gaps.side,
+            user.side,
             l.before.top,
             l.before.bottom,
             gaps.top,
