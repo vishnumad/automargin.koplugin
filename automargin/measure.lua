@@ -73,13 +73,12 @@ local function samplePages(doc)
     return pages
 end
 
---- Measures the document's body lines, then goes back to the current page.
--- Only crengine's position moves: no events are sent. During partial
--- re-rendering, page numbers change as pages are drawn, so the way back is by
--- xpointer, and KOReader's call cache, keyed by page, is reset.
--- @treturn table|nil {L, a_off, x_off, b_off, d_off, spaced, ms}, or nil
--- @treturn string|nil why there is no measurement
-function Measure.sample(doc, w, h)
+-- Measures pages, in order, until pick finds a measurement in the samples,
+-- then goes back to the current page. Only crengine's position moves: no
+-- events are sent. During partial re-rendering, page numbers change as pages
+-- are drawn, so the way back is by xpointer, and KOReader's call cache, keyed
+-- by page, is reset.
+local function measure(doc, w, h, pages, pick)
     local start = time.now()
     doc:resetCallCache()
     local xp = doc:getXPointer()
@@ -87,12 +86,12 @@ function Measure.sample(doc, w, h)
     local samples, reason = {}, nil
     -- Whatever happens, free the buffer and go back to the reader's page.
     local ok, err = pcall(function()
-        for _, page in ipairs(samplePages(doc)) do
+        for _, page in ipairs(pages(doc)) do
             doc:gotoPage(page)
             local m, why = measurePage(doc, bb)
             table.insert(samples, m or false)
             reason = why or reason
-            if Edges.agree(samples) then break end
+            if pick(samples) then break end
         end
     end)
     bb:free()
@@ -102,11 +101,27 @@ function Measure.sample(doc, w, h)
         logger.warn("AutoMargin: measuring failed:", err)
         return nil, "error"
     end
-    local m = Edges.agree(samples)
+    local m = pick(samples)
     if not m then return nil, reason or "samples disagree" end
     m.ms = time.to_ms(time.since(start))
     logger.dbg("AutoMargin: measured", m)
     return m
+end
+
+--- Measures the document's body lines on sample pages.
+-- @treturn table|nil {L, a_off, x_off, b_off, d_off, spaced, ms}, or nil
+-- @treturn string|nil why there is no measurement
+function Measure.sample(doc, w, h)
+    return measure(doc, w, h, samplePages, Edges.agree)
+end
+
+--- Measures the body lines of the page at xp. Returns what Measure.sample does.
+function Measure.page(doc, w, h, xp)
+    return measure(doc, w, h, function(d)
+        return { d:getPageFromXPointer(xp) }
+    end, function(samples)
+        return samples[1]
+    end)
 end
 
 return Measure

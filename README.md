@@ -41,6 +41,10 @@ or an **Alignment** choice to set the default for new books.
   text: by default, the top of letters like x and the baseline. Choose
   **Ascender** or **Descender** to use the top of letters like h, or the bottom
   of letters like g. These apply to all books.
+- **Fit margins to current page** fits the margins of every page to the text on
+  the current page, instead of working them out from the whole book. Use it on a
+  page full of regular text. To undo it, long-press it and choose **Reset**. It
+  can also be assigned to a gesture.
 
 Changing font settings can take a little longer with AutoMargin on. If you're
 making many changes, turn it off first and back on when you're done.

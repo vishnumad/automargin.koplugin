@@ -11,6 +11,7 @@ the plugin off brings back what they had.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
+local ConfirmBox = require("ui/widget/confirmbox")
 local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
 local MultiConfirmBox = require("ui/widget/multiconfirmbox")
@@ -32,8 +33,8 @@ local ENABLED = "automargin_enabled"
 local SHIFT = "automargin_shift"
 -- Per book in the same way: "top", "center" or "bottom".
 local ALIGN = "automargin_align"
--- Per book: the last measurement or why it failed, and the rendering it was
--- made on.
+-- Per book: the last measurement or why it failed, the rendering it was made
+-- on, and the page the user fitted the margins to.
 local SAVED = "automargin"
 -- The last measurement of any book, the guess for a newly opened one.
 local LAST = "automargin_last"
@@ -55,11 +56,15 @@ local AutoMargin = WidgetContainer:extend {
     measurement = nil, -- see automargin/measure
     measured_hash = nil, -- the rendering the measurement was made on, nil for a guess
     error = nil, -- why the last measurement failed
+    page_xp = nil, -- the page to measure, nil for sample pages
     fit = nil, -- the margins last given to crengine, see fitFor
     remeasuring = false,
 }
 
 local ALIGNMENTS = { top = _("Top"), center = _("Center"), bottom = _("Bottom") }
+local FIT_PAGE_HELP = _(
+    "Fits the margins of every page to the text on this one, instead of working them out from the whole book. Use it on a page full of regular text."
+)
 
 local function defaultShift()
     return G_reader_settings:readSetting(SHIFT) or 0
@@ -94,7 +99,7 @@ function AutoMargin:init()
     -- new book is fitted with the last book's measurement, checked after the
     -- first render: only a wrong guess renders it again.
     local saved = readSaved(doc_settings, SAVED) or readSaved(G_reader_settings, LAST) or {}
-    self.measurement, self.measured_hash, self.error = saved.m, saved.hash, saved.error
+    self.measurement, self.measured_hash, self.error, self.page_xp = saved.m, saved.hash, saved.error, saved.page_xp
 
     self:wrapSetPageMargins()
 
@@ -226,13 +231,29 @@ function AutoMargin:remeasure()
     if self.remeasuring or not (self:isActive() and self.fit) then return end
     if doc:getDocumentRenderingHash(false) == self.measured_hash then return end
 
-    -- If the book can't be measured, the user's margins are used as they are.
-    self.measurement, self.error = Measure.sample(doc, Screen:getWidth(), Screen:getHeight())
+    -- If the fitted page can't be measured, sample pages are. If the book
+    -- can't be measured, the user's margins are used as they are.
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    local m, why
+    if self.page_xp then
+        m, why = Measure.page(doc, w, h, self.page_xp)
+    end
+    if not m then
+        m, why = Measure.sample(doc, w, h)
+    end
+    self:useMeasurement(m, why)
+end
+
+-- Fits the page area to a measurement, or to the user's margins if there is
+-- none, and saves it with the rendering it was made on.
+function AutoMargin:useMeasurement(measurement, why)
+    local doc = self.ui.document
+    self.measurement, self.error = measurement, why
     local fit = self:fitFor(self.fit.user, self.fit.reserved)
     if fit.top == self.fit.top and fit.bottom == self.fit.bottom then
         self.fit = fit -- the same margins, but maybe new gaps for "Show measurements"
     else
-        -- ReaderTypeset's UpdatePos runs updatePos, which comes back here.
+        -- ReaderTypeset's UpdatePos runs updatePos, which would measure again.
         self.remeasuring = true
         self:reapply()
         self.remeasuring = false
@@ -244,8 +265,15 @@ end
 
 function AutoMargin:save()
     local m = self.measurement
-    self.ui.doc_settings:saveSetting(SAVED, { version = FORMAT, hash = self.measured_hash, m = m, error = self.error })
-    if m then G_reader_settings:saveSetting(LAST, { version = FORMAT, m = m }) end
+    self.ui.doc_settings:saveSetting(SAVED, {
+        version = FORMAT,
+        hash = self.measured_hash,
+        m = m,
+        error = self.error,
+        page_xp = self.page_xp,
+    })
+    -- A page the user fitted to isn't a guess for other books.
+    if m and not self.page_xp then G_reader_settings:saveSetting(LAST, { version = FORMAT, m = m }) end
 end
 
 -- Hands the user's margins to crengine again, through ReaderTypeset, whose
@@ -269,9 +297,9 @@ function AutoMargin:onToggleAutoMargin(enabled)
     if enabled == nil then enabled = not self.enabled end
     if enabled ~= self.enabled then
         self.enabled = enabled
-        -- Measure the page as it is now, so that after layout changes made
-        -- while it was off, fitting takes a single render.
-        if enabled then self:remeasure() end
+        -- Measure sample pages as they are now, so that after layout changes
+        -- made while it was off, fitting takes a single render.
+        if enabled then self:measureSamplePages() end
         self:reapply()
     end
     -- Why is in Debug › Show measurements.
@@ -302,6 +330,12 @@ function AutoMargin:onDispatcherRegisterActions()
         event = "ToggleAutoMargin",
         arg = false,
         title = _("Disable AutoMargin"),
+        rolling = true,
+    })
+    Dispatcher:registerAction("automargin_fit_page", {
+        category = "none",
+        event = "AutoMarginFitPage",
+        title = _("AutoMargin: Fit margins to current page"),
         rolling = true,
     })
 end
@@ -377,6 +411,19 @@ function AutoMargin:addToMainMenu(menu_items)
                     self:edgeItem(_("Baseline"), DESCENDER, false),
                     self:edgeItem(_("Descender"), DESCENDER, true),
                 },
+            },
+            {
+                text = _("Fit margins to current page"),
+                enabled_func = function()
+                    return self:isActive()
+                end,
+                callback = function()
+                    self:onAutoMarginFitPage()
+                end,
+                hold_callback = function(touchmenu_instance)
+                    self:showFitPageHelp(touchmenu_instance)
+                end,
+                help_text = FIT_PAGE_HELP, -- shown instead while it's disabled
                 separator = true,
             },
             {
@@ -413,6 +460,51 @@ function AutoMargin:addToMainMenu(menu_items)
             },
         },
     }
+end
+
+-- If the page can't be measured, the book's measurement stays.
+function AutoMargin:onAutoMarginFitPage()
+    if not self:isActive() then
+        Notification:notify(self:isEnabled() and _("AutoMargin only works in page mode") or _("AutoMargin off"))
+        return true
+    end
+    local xp = self.ui.document:getXPointer()
+    local m, why = Measure.page(self.ui.document, Screen:getWidth(), Screen:getHeight(), xp)
+    if m then
+        self.page_xp = xp
+        self:useMeasurement(m)
+        Notification:notify(_("Margins fitted to this page"))
+    else
+        Notification:notify(T(_("This page couldn't be measured: %1."), why))
+    end
+    return true
+end
+
+-- Forgets the page the margins were fitted to, if any, and measures sample
+-- pages.
+function AutoMargin:measureSamplePages()
+    self.page_xp, self.measured_hash = nil, nil
+    self:remeasure()
+end
+
+-- Explains Fit margins to current page and, while the margins are fitted to a
+-- page, offers to go back to sample pages.
+function AutoMargin:showFitPageHelp(touchmenu_instance)
+    if not self.page_xp then
+        UIManager:show(InfoMessage:new { text = FIT_PAGE_HELP })
+        return
+    end
+    UIManager:show(ConfirmBox:new {
+        text = FIT_PAGE_HELP
+            .. "\n\n"
+            .. _("The margins are manually fitted to a specific page. Reset them to automatically fit the book?"),
+        ok_text = _("Reset"),
+        ok_callback = function()
+            touchmenu_instance:closeMenu()
+            self:measureSamplePages()
+            Notification:notify(self.error and _("AutoMargin couldn't measure this book") or _("Margins reset"))
+        end,
+    })
 end
 
 -- A choice for an edge of the text block: the ascender or descender line

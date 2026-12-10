@@ -34,14 +34,14 @@ local CJK_SENTENCES = {
 
 --- Writes a book of three chapters of novel-style paragraphs. With no
 -- paragraph spacing, every page inside a chapter is a full page of body lines.
--- opts.p: CSS for the paragraphs; opts.cjk: Chinese text.
+-- opts.p: CSS for the paragraphs; opts.cjk: Chinese text; opts.foreword: CSS
+-- for a few pages of paragraphs before the first chapter.
 function H.writeProse(name, opts)
     opts = opts or {}
     local sentences = opts.cjk and CJK_SENTENCES or SENTENCES
     local body, n = {}, 0
-    for chapter = 1, 3 do
-        table.insert(body, ("<h2>Chapter %d</h2>"):format(chapter))
-        for _ = 1, 45 do
+    local function paragraphs(count)
+        for _ = 1, count do
             local p = {}
             for i = 1, 3 do
                 n = n + 1
@@ -49,6 +49,15 @@ function H.writeProse(name, opts)
             end
             table.insert(body, "<p>" .. table.concat(p, opts.cjk and "" or " ") .. "</p>")
         end
+    end
+    if opts.foreword then
+        table.insert(body, ('<div style="%s">'):format(opts.foreword))
+        paragraphs(8)
+        table.insert(body, "</div>")
+    end
+    for chapter = 1, 3 do
+        table.insert(body, ("<h2>Chapter %d</h2>"):format(chapter))
+        paragraphs(45)
     end
     local f = assert(io.open(H.book(name), "w"))
     f:write(
